@@ -1,6 +1,0 @@
-customtkinter
-Pillow
-pyserial
-opencv-python
-svg2gcode
-svgwrite
