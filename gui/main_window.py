@@ -6,7 +6,7 @@ import math
 
 import customtkinter as ctk
 from tkinter import filedialog
-from PIL import Image
+from PIL import Image, ImageTk
 import cv2
 
 from logic.image_processing import DetectedPoint, build_overlay, detect_points, load_image
@@ -43,12 +43,15 @@ class PlotCanvas(ctk.CTkCanvas):
             self.create_text(width // 2, height // 2, text="Carga una imagen para ver la regresión", fill="#6E758C", font=("Sans", 12))
             return
 
-        grid_max = 8.0
+        grid_cells_x = 8
+        grid_cells_y = 8
+        grid_max_x = 8.0
+        grid_max_y = 8.0
 
         x_min = 0.0
         y_min = 0.0
-        x_max = grid_max
-        y_max = grid_max
+        x_max = grid_max_x
+        y_max = grid_max_y
 
         plot_width = max(1.0, width - margin_left - margin_right)
         plot_height = max(1.0, height - margin_top - margin_bottom)
@@ -60,12 +63,11 @@ class PlotCanvas(ctk.CTkCanvas):
             return margin_top + ((y_max - v) / (y_max - y_min)) * plot_height
 
         # grid
-        grid_steps = int(grid_max)
-        for i in range(grid_steps + 1):
-            x = margin_left + i * plot_width / grid_steps
+        for i in range(grid_cells_x + 1):
+            x = margin_left + i * plot_width / grid_cells_x
             self.create_line(x, margin_top, x, margin_top + plot_height, fill="#E0E6EE")
-        for i in range(grid_steps + 1):
-            y = margin_top + i * plot_height / grid_steps
+        for i in range(grid_cells_y + 1):
+            y = margin_top + i * plot_height / grid_cells_y
             self.create_line(margin_left, y, margin_left + plot_width, y, fill="#E0E6EE")
 
         # bounding box
@@ -86,11 +88,9 @@ class PlotCanvas(ctk.CTkCanvas):
             self.create_line(*coords, fill="#D93A2E", width=2.5)
 
         # ticks
-        tick_labels = int(grid_max)
-        for i in range(tick_labels + 1):
-            xv = x_min + (x_max - x_min) * i / tick_labels
-            yv = y_min + (y_max - y_min) * i / tick_labels
-            x = margin_left + plot_width * i / tick_labels
+        for i in range(grid_cells_x + 1):
+            xv = x_min + (x_max - x_min) * i / grid_cells_x
+            x = margin_left + plot_width * i / grid_cells_x
             self.create_text(
                 x - 14,
                 margin_top + plot_height + 20,
@@ -99,7 +99,9 @@ class PlotCanvas(ctk.CTkCanvas):
                 fill="#2E374D",
                 font=("Sans", 9),
             )
-            y = margin_top + plot_height - plot_height * i / tick_labels
+        for i in range(grid_cells_y + 1):
+            yv = y_min + (y_max - y_min) * i / grid_cells_y
+            y = margin_top + plot_height - plot_height * i / grid_cells_y
             self.create_text(
                 8,
                 y + 4,
@@ -121,12 +123,23 @@ class PointRegressionWindow(ctk.CTk):
         self._font_label = ctk.CTkFont(family="Segoe UI", size=12, weight="normal")
         self._font_button = ctk.CTkFont(family="Segoe UI", size=12, weight="bold")
 
+        self._source_image = None
         self._original_image = None
         self._overlay_image = None
         self._detected_points: list[DetectedPoint] = []
         self._grid_points: list[DetectedPoint] = []
         self._regression_result: Optional[RegressionResult] = None
         self._preview_image: Optional[ctk.CTkImage] = None
+        self._preview_photo = None
+        self._preview_image_size = (0, 0)
+        self._preview_scale = (1.0, 1.0)
+        self._crop_start: Optional[tuple[int, int]] = None
+        self._crop_rect_id: Optional[int] = None
+        self._crop_bounds_image: Optional[tuple[int, int, int, int]] = None
+        self._crop_applied = False
+        self._selection_mode = "crop"
+        self._origin_image: Optional[tuple[int, int]] = None
+        self._origin_marker_id: Optional[int] = None
 
         # layout: left sidebar, right main
         self.grid_columnconfigure(1, weight=1)
@@ -350,8 +363,58 @@ class PointRegressionWindow(ctk.CTk):
         preview_card.grid_columnconfigure(0, weight=1)
         preview_card.grid_rowconfigure(0, weight=1)
 
-        self.preview_label = ctk.CTkLabel(preview_card, text="", width=640, height=260)
-        self.preview_label.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        self.preview_canvas = ctk.CTkCanvas(preview_card, width=640, height=260, highlightthickness=0, bg="#FFFFFF")
+        self.preview_canvas.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        self.preview_canvas.bind("<ButtonPress-1>", self._on_crop_start)
+        self.preview_canvas.bind("<B1-Motion>", self._on_crop_drag)
+        self.preview_canvas.bind("<ButtonRelease-1>", self._on_crop_end)
+
+        crop_controls = ctk.CTkFrame(preview_card, fg_color="transparent")
+        crop_controls.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+        crop_controls.grid_columnconfigure((0, 1), weight=1)
+
+        self.apply_crop_button = ctk.CTkButton(
+            crop_controls,
+            text="Aplicar recorte",
+            command=self._on_apply_crop_clicked,
+            corner_radius=10,
+            height=34,
+            font=self._font_button,
+            fg_color="#0D6EFD",
+            hover_color="#0B5ED7",
+            text_color="#FFFFFF",
+        )
+        self.apply_crop_button.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+
+        self.reset_crop_button = ctk.CTkButton(
+            crop_controls,
+            text="Restablecer imagen",
+            command=self._on_reset_crop_clicked,
+            corner_radius=10,
+            height=34,
+            font=self._font_button,
+            fg_color="#6C757D",
+            hover_color="#5C636A",
+            text_color="#FFFFFF",
+        )
+        self.reset_crop_button.grid(row=0, column=1, padx=(6, 0), sticky="ew")
+
+        origin_controls = ctk.CTkFrame(preview_card, fg_color="transparent")
+        origin_controls.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        origin_controls.grid_columnconfigure(0, weight=1)
+
+        self.origin_button = ctk.CTkButton(
+            origin_controls,
+            text="Seleccionar punto de origen",
+            command=self._on_select_origin_clicked,
+            corner_radius=10,
+            height=34,
+            font=self._font_button,
+            fg_color="#0D6EFD",
+            hover_color="#0B5ED7",
+            text_color="#FFFFFF",
+        )
+        self.origin_button.grid(row=0, column=0, sticky="ew")
 
         # regression summary
         summary_card = ctk.CTkFrame(
@@ -400,7 +463,11 @@ class PointRegressionWindow(ctk.CTk):
         if image is None:
             self._set_status("Captura cancelada.")
             return
+        self._source_image = image
         self._original_image = image
+        self._crop_applied = False
+        self._origin_image = None
+        self._clear_origin_marker()
         self._set_status("Imagen capturada desde la camara.")
         self._process_current_image()
 
@@ -415,7 +482,13 @@ class PointRegressionWindow(ctk.CTk):
             self._set_status("No hay regresión ajustada para exportar a SVG.")
             return
 
-        svg_content = build_regression_svg(self._regression_result, width_cm=4.0, height_cm=4.0)
+        svg_content = build_regression_svg(
+            self._regression_result,
+            width_cm=4.0,
+            height_cm=4.0,
+            grid_max_x=8.0,
+            grid_max_y=8.0,
+        )
         suggested_path = self._default_output_dir() / "regresion.svg"
         target = filedialog.asksaveasfilename(
             title="Guardar SVG",
@@ -449,7 +522,13 @@ class PointRegressionWindow(ctk.CTk):
         gcode_path = output_dir / "regresion.gcode"
 
         try:
-            svg_content = build_regression_svg(self._regression_result, width_cm=4.0, height_cm=4.0)
+            svg_content = build_regression_svg(
+                self._regression_result,
+                width_cm=4.0,
+                height_cm=4.0,
+                grid_max_x=8.0,
+                grid_max_y=8.0,
+            )
             save_svg(svg_content, svg_path)
             convert_svg_file_to_gcode(
                 svg_path,
@@ -478,7 +557,11 @@ class PointRegressionWindow(ctk.CTk):
 
     def _load_image_from_path(self, path: str) -> None:
         try:
-            self._original_image = load_image(path)
+            self._source_image = load_image(path)
+            self._original_image = self._source_image
+            self._crop_applied = False
+            self._origin_image = None
+            self._clear_origin_marker()
         except Exception as exc:
             self._set_status(f"No se pudo abrir la imagen: {exc}")
             return
@@ -490,6 +573,16 @@ class PointRegressionWindow(ctk.CTk):
         if self._original_image is None:
             return
 
+        if not self._crop_applied:
+            self._update_preview_canvas(self._original_image)
+            self._regression_result = None
+            self.equation_label.configure(text="Ecuación: -")
+            self.r2_label.configure(text="R²: -")
+            self.points_count_label.configure(text="Puntos: 0")
+            self.plot_canvas.set_data([], None)
+            self._set_status("Recorta la imagen para continuar.")
+            return
+
         try:
             min_area = int(self.min_area_spin.get()) if hasattr(self.min_area_spin, 'get') else int(self.min_area_spin.get())
         except Exception:
@@ -497,13 +590,21 @@ class PointRegressionWindow(ctk.CTk):
 
         try:
             self._detected_points = detect_points(self._original_image, min_area=min_area)
-            self._grid_points = self._scale_points_to_grid(self._detected_points, grid_max=8.0)
-            self._overlay_image = build_overlay(self._original_image, self._detected_points)
-            preview_image = self._image_to_ctk_image(self._overlay_image)
-            self._preview_image = preview_image
-            self.preview_label.configure(image=preview_image, text="")
+            filtered_points = self._exclude_origin_point(self._detected_points)
+            self._overlay_image = build_overlay(self._original_image, filtered_points)
+            self._update_preview_canvas(self._overlay_image)
             self._fill_points_view()
-            self.points_count_label.configure(text=f"Puntos: {len(self._detected_points)}")
+            self.points_count_label.configure(text=f"Puntos: {len(filtered_points)}")
+
+            if self._origin_image is None:
+                self._regression_result = None
+                self.equation_label.configure(text="Ecuación: selecciona el origen")
+                self.r2_label.configure(text="R²: -")
+                self._set_status("Selecciona el punto de origen para calcular la regresión.")
+                self.plot_canvas.set_data([], None)
+                return
+
+            self._grid_points = self._scale_points_to_grid(filtered_points, grid_max_x=8.0, grid_max_y=8.0)
 
             if len(self._grid_points) < 2:
                 self._regression_result = None
@@ -537,7 +638,7 @@ class PointRegressionWindow(ctk.CTk):
 
             self.equation_label.configure(text=f"Ecuación: {equation_text}")
             self.r2_label.configure(text=f"R²: {self._regression_result.r_squared:.4f}")
-            self._set_status(f"{len(self._detected_points)} puntos detectados y regresión ajustada.")
+            self._set_status(f"{len(filtered_points)} puntos detectados y regresión ajustada.")
             self.plot_canvas.set_data(self._grid_points, self._regression_result)
         except Exception as exc:
             self._regression_result = None
@@ -563,6 +664,127 @@ class PointRegressionWindow(ctk.CTk):
 
     def _set_status(self, message: str) -> None:
         self.status_label.configure(text=message)
+
+    def _on_crop_start(self, event) -> None:
+        if self._original_image is None:
+            return
+        if self._selection_mode == "origin":
+            self._set_origin_from_click(event)
+            return
+        x, y = self._clamp_to_preview(event.x, event.y)
+        self._crop_start = (x, y)
+        if self._crop_rect_id is not None:
+            self.preview_canvas.delete(self._crop_rect_id)
+            self._crop_rect_id = None
+
+    def _on_crop_drag(self, event) -> None:
+        if self._crop_start is None:
+            return
+        if self._selection_mode != "crop":
+            return
+        x, y = self._clamp_to_preview(event.x, event.y)
+        x0, y0 = self._crop_start
+        if self._crop_rect_id is None:
+            self._crop_rect_id = self.preview_canvas.create_rectangle(
+                x0,
+                y0,
+                x,
+                y,
+                outline="#2563EB",
+                width=2,
+            )
+        else:
+            self.preview_canvas.coords(self._crop_rect_id, x0, y0, x, y)
+
+    def _on_crop_end(self, event) -> None:
+        if self._crop_start is None:
+            return
+        if self._selection_mode != "crop":
+            return
+        x, y = self._clamp_to_preview(event.x, event.y)
+        x0, y0 = self._crop_start
+        if abs(x - x0) < 2 or abs(y - y0) < 2:
+            self._crop_start = None
+            if self._crop_rect_id is not None:
+                self.preview_canvas.delete(self._crop_rect_id)
+                self._crop_rect_id = None
+            return
+        if self._crop_rect_id is not None:
+            self.preview_canvas.coords(self._crop_rect_id, x0, y0, x, y)
+
+        left = min(x0, x)
+        right = max(x0, x)
+        top = min(y0, y)
+        bottom = max(y0, y)
+        scale_x, scale_y = self._preview_scale
+        if scale_x <= 0 or scale_y <= 0:
+            self._crop_bounds_image = None
+            return
+
+        crop_left = int(left / scale_x)
+        crop_top = int(top / scale_y)
+        crop_right = int(right / scale_x)
+        crop_bottom = int(bottom / scale_y)
+        self._crop_bounds_image = (crop_left, crop_top, crop_right, crop_bottom)
+
+    def _on_apply_crop_clicked(self) -> None:
+        if self._original_image is None:
+            self._set_status("No hay imagen cargada.")
+            return
+        if self._crop_bounds_image is None:
+            self._set_status("Selecciona un area para recortar.")
+            return
+
+        crop_left, crop_top, crop_right, crop_bottom = self._crop_bounds_image
+        crop_left = max(0, min(crop_left, self._original_image.width - 1))
+        crop_right = max(crop_left + 1, min(crop_right, self._original_image.width))
+        crop_top = max(0, min(crop_top, self._original_image.height - 1))
+        crop_bottom = max(crop_top + 1, min(crop_bottom, self._original_image.height))
+
+        self._original_image = self._original_image.crop((crop_left, crop_top, crop_right, crop_bottom))
+        self._crop_start = None
+        self._crop_bounds_image = None
+        self._origin_image = None
+        self._clear_origin_marker()
+        self._crop_applied = True
+        self._selection_mode = "origin"
+        if self._crop_rect_id is not None:
+            self.preview_canvas.delete(self._crop_rect_id)
+            self._crop_rect_id = None
+        self._set_status("Recorte aplicado. Selecciona el punto de origen.")
+        self._process_current_image()
+
+    def _on_reset_crop_clicked(self) -> None:
+        if self._source_image is None:
+            self._set_status("No hay imagen original para restablecer.")
+            return
+        self._original_image = self._source_image
+        self._crop_start = None
+        self._crop_bounds_image = None
+        self._crop_applied = False
+        self._origin_image = None
+        if self._crop_rect_id is not None:
+            self.preview_canvas.delete(self._crop_rect_id)
+            self._crop_rect_id = None
+        self._clear_origin_marker()
+        self._set_status("Imagen restablecida.")
+        self._process_current_image()
+
+    def _on_select_origin_clicked(self) -> None:
+        if self._original_image is None:
+            self._set_status("No hay imagen cargada.")
+            return
+        self._selection_mode = "origin"
+        self._set_status("Haz click en la vista previa para definir el origen.")
+
+    def _set_origin_from_click(self, event) -> None:
+        x, y = self._clamp_to_preview(event.x, event.y)
+        img_x, img_y = self._preview_to_image_coords(x, y)
+        self._origin_image = (img_x, img_y)
+        self._selection_mode = "crop"
+        self._draw_origin_marker()
+        self._set_status("Origen actualizado. El punto no se usa en la regresion.")
+        self._process_current_image()
 
     def _capture_from_camera(self) -> Image.Image | None:
         capture = cv2.VideoCapture(0)
@@ -600,30 +822,147 @@ class PointRegressionWindow(ctk.CTk):
     def _default_output_dir(self) -> Path:
         return Path(__file__).resolve().parents[1] / "output"
 
-    def _scale_points_to_grid(self, points: list[DetectedPoint], grid_max: float) -> list[DetectedPoint]:
+    def _scale_points_to_grid(self, points: list[DetectedPoint], grid_max_x: float, grid_max_y: float) -> list[DetectedPoint]:
         if not points:
             return []
         x_values = [p.x for p in points]
         y_values = [p.y for p in points]
-        x_min = min(x_values)
-        y_min = min(y_values)
-        x_span = max(max(x_values) - x_min, 1e-9)
-        y_span = max(max(y_values) - y_min, 1e-9)
+        if self._origin_image:
+            origin_x, origin_y = self._origin_in_detected_coords()
+
+            max_x = max(x_values)
+            min_x = min(x_values)
+            max_y = max(y_values)
+            min_y = min(y_values)
+
+            span_x_pos = max_x - origin_x
+            span_x_neg = origin_x - min_x
+            if span_x_pos >= span_x_neg:
+                x_dir = 1.0
+                x_span = max(span_x_pos, 1e-9)
+            else:
+                x_dir = -1.0
+                x_span = max(span_x_neg, 1e-9)
+
+            span_y_pos = max_y - origin_y
+            span_y_neg = origin_y - min_y
+            if span_y_pos >= span_y_neg:
+                y_dir = 1.0
+                y_span = max(span_y_pos, 1e-9)
+            else:
+                y_dir = -1.0
+                y_span = max(span_y_neg, 1e-9)
+        else:
+            origin_x = min(x_values)
+            origin_y = min(y_values)
+            x_dir = 1.0
+            y_dir = 1.0
+            x_span = max(max(x_values) - origin_x, 1e-9)
+            y_span = max(max(y_values) - origin_y, 1e-9)
         scaled: list[DetectedPoint] = []
         for point in points:
-            x_grid = ((point.x - x_min) / x_span) * grid_max
-            y_grid = ((point.y - y_min) / y_span) * grid_max
+            if x_dir > 0:
+                x_grid = ((point.x - origin_x) / x_span) * grid_max_x
+            else:
+                x_grid = ((origin_x - point.x) / x_span) * grid_max_x
+
+            if y_dir > 0:
+                y_grid = ((point.y - origin_y) / y_span) * grid_max_y
+            else:
+                y_grid = ((origin_y - point.y) / y_span) * grid_max_y
+            x_grid = min(max(x_grid, 0.0), grid_max_x)
+            y_grid = min(max(y_grid, 0.0), grid_max_y)
             scaled.append(DetectedPoint(float(x_grid), float(y_grid), point.area))
         return scaled
+
+    def _exclude_origin_point(self, points: list[DetectedPoint]) -> list[DetectedPoint]:
+        if not points or self._origin_image is None:
+            return list(points)
+        origin_x, origin_y = self._origin_in_detected_coords()
+        closest_index = -1
+        closest_distance = float("inf")
+        for index, point in enumerate(points):
+            dx = point.x - origin_x
+            dy = point.y - origin_y
+            distance = math.hypot(dx, dy)
+            if distance < closest_distance:
+                closest_distance = distance
+                closest_index = index
+
+        # Remove the closest detected point to the origin selection.
+        threshold = 12.0
+        if closest_index >= 0 and closest_distance <= threshold:
+            return [p for i, p in enumerate(points) if i != closest_index]
+        return list(points)
+
+    def _origin_in_detected_coords(self) -> tuple[float, float]:
+        if self._origin_image is None or self._original_image is None:
+            return 0.0, 0.0
+        origin_x = float(self._origin_image[0])
+        origin_y = float(self._original_image.height - 1 - self._origin_image[1])
+        return origin_x, origin_y
 
     def _image_to_ctk_image(self, image: Image.Image) -> ctk.CTkImage:
         preview = image.copy()
         preview.thumbnail(self._preview_max_size(), Image.Resampling.LANCZOS)
         return ctk.CTkImage(light_image=preview, dark_image=preview, size=preview.size)
 
+    def _update_preview_canvas(self, image: Image.Image) -> None:
+        max_width, max_height = self._preview_max_size()
+        scale = min(max_width / max(image.width, 1), max_height / max(image.height, 1))
+        if scale <= 0:
+            scale = 1.0
+        new_width = max(1, int(round(image.width * scale)))
+        new_height = max(1, int(round(image.height * scale)))
+        preview = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
+        self._preview_image_size = preview.size
+        self._preview_scale = (
+            preview.size[0] / max(image.width, 1),
+            preview.size[1] / max(image.height, 1),
+        )
+        photo = ImageTk.PhotoImage(preview)
+        self._preview_photo = photo
+        self.preview_canvas.delete("all")
+        self.preview_canvas.create_image(0, 0, image=photo, anchor="nw")
+        self._draw_origin_marker()
+        self._crop_start = None
+        self._crop_rect_id = None
+        self._crop_bounds_image = None
+
+    def _clamp_to_preview(self, x: int, y: int) -> tuple[int, int]:
+        width, height = self._preview_image_size
+        clamped_x = max(0, min(int(x), max(width - 1, 0)))
+        clamped_y = max(0, min(int(y), max(height - 1, 0)))
+        return clamped_x, clamped_y
+
+    def _preview_to_image_coords(self, x: int, y: int) -> tuple[int, int]:
+        scale_x, scale_y = self._preview_scale
+        img_x = int(round(x / max(scale_x, 1e-9)))
+        img_y = int(round(y / max(scale_y, 1e-9)))
+        img_x = max(0, min(img_x, max(self._original_image.width - 1, 0)))
+        img_y = max(0, min(img_y, max(self._original_image.height - 1, 0)))
+        return img_x, img_y
+
+    def _draw_origin_marker(self) -> None:
+        self._clear_origin_marker()
+        if self._origin_image is not None:
+            self._origin_marker_id = self._draw_marker(self._origin_image, "#16A34A")
+
+    def _draw_marker(self, image_point: tuple[int, int], color: str) -> int:
+        scale_x, scale_y = self._preview_scale
+        x = int(round(image_point[0] * scale_x))
+        y = int(round(image_point[1] * scale_y))
+        r = 6
+        return self.preview_canvas.create_oval(x - r, y - r, x + r, y + r, outline=color, width=2)
+
+    def _clear_origin_marker(self) -> None:
+        if self._origin_marker_id is not None:
+            self.preview_canvas.delete(self._origin_marker_id)
+            self._origin_marker_id = None
+
     def _preview_max_size(self) -> tuple[int, int]:
-        width = int(self.preview_label.winfo_width() or 0)
-        height = int(self.preview_label.winfo_height() or 0)
+        width = int(self.preview_canvas.winfo_width() or 0)
+        height = int(self.preview_canvas.winfo_height() or 0)
         if width <= 10:
             width = 640
         if height <= 10:

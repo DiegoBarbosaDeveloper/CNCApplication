@@ -44,7 +44,8 @@ def build_regression_svg(
     result: RegressionResult,
     width_cm: float = 4.0,
     height_cm: float = 4.0,
-    grid_max: float = 8.0,
+    grid_max_x: float = 8.0,
+    grid_max_y: float = 8.0,
     mirror_x: bool = False,
     mirror_y: bool = True,
 ) -> str:
@@ -54,15 +55,15 @@ def build_regression_svg(
     if len(x_values) < 2 or len(y_values) < 2:
         raise ValueError("No hay datos de regresión para exportar a SVG.")
 
-    x_span = max(grid_max, 1e-9)
-    y_span = max(grid_max, 1e-9)
+    x_span = max(grid_max_x, 1e-9)
+    y_span = max(grid_max_y, 1e-9)
     width_mm = width_cm * 10.0
     height_mm = height_cm * 10.0
 
     points = []
     for x_val, y_val in zip(x_values, y_values):
-        x_val = min(max(x_val, 0.0), grid_max)
-        y_val = min(max(y_val, 0.0), grid_max)
+        x_val = min(max(x_val, 0.0), grid_max_x)
+        y_val = min(max(y_val, 0.0), grid_max_y)
         x_mm = (x_val / x_span) * width_mm
         y_mm = (y_val / y_span) * height_mm
         if mirror_x:
