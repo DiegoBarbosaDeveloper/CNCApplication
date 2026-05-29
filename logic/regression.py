@@ -26,10 +26,11 @@ def fit_regression(points: Iterable[tuple[float, float]], model: str, degree: in
 
     if model == "Lineal":
         slope, intercept = _linear_fit(x_norm, y_norm)
-        x_fit = _sample_range(x_values)
+        x_fit = _sample_range(x_values, sample_min=0.0, sample_max=8.0)
         x_fit_norm = [_normalize_value(x, x_min, x_span) for x in x_fit]
         y_fit_norm = [slope * x + intercept for x in x_fit_norm]
         y_fit = [_denormalize_value(y, y_min, y_span) for y in y_fit_norm]
+        x_fit, y_fit = _extend_fit_to_grid_endpoint(x_fit, y_fit)
         y_pred_norm = [slope * x + intercept for x in x_norm]
         y_pred = [_denormalize_value(y, y_min, y_span) for y in y_pred_norm]
         return RegressionResult(
@@ -44,10 +45,11 @@ def fit_regression(points: Iterable[tuple[float, float]], model: str, degree: in
         epsilon = 1e-6
         transformed_x = [math.log(max(x, epsilon)) for x in x_norm]
         slope, intercept = _linear_fit(transformed_x, y_norm)
-        x_fit = _sample_range(x_values)
+        x_fit = _sample_range(x_values, sample_min=0.0, sample_max=8.0)
         x_fit_norm = [_normalize_value(x, x_min, x_span) for x in x_fit]
         y_fit_norm = [slope * math.log(max(x, epsilon)) + intercept for x in x_fit_norm]
         y_fit = [_denormalize_value(y, y_min, y_span) for y in y_fit_norm]
+        x_fit, y_fit = _extend_fit_to_grid_endpoint(x_fit, y_fit)
         y_pred_norm = [slope * math.log(max(x, epsilon)) + intercept for x in x_norm]
         y_pred = [_denormalize_value(y, y_min, y_span) for y in y_pred_norm]
         return RegressionResult(
@@ -62,10 +64,11 @@ def fit_regression(points: Iterable[tuple[float, float]], model: str, degree: in
         epsilon = 1e-6
         transformed_y = [math.log(max(y, epsilon)) for y in y_norm]
         slope, intercept = _linear_fit(x_norm, transformed_y)
-        x_fit = _sample_range(x_values)
+        x_fit = _sample_range(x_values, sample_min=0.0, sample_max=8.0)
         x_fit_norm = [_normalize_value(x, x_min, x_span) for x in x_fit]
         y_fit_norm = [math.exp(intercept + slope * x) for x in x_fit_norm]
         y_fit = [_denormalize_value(y, y_min, y_span) for y in y_fit_norm]
+        x_fit, y_fit = _extend_fit_to_grid_endpoint(x_fit, y_fit)
         y_pred_norm = [math.exp(intercept + slope * x) for x in x_norm]
         y_pred = [_denormalize_value(y, y_min, y_span) for y in y_pred_norm]
         return RegressionResult(
@@ -83,10 +86,11 @@ def fit_regression(points: Iterable[tuple[float, float]], model: str, degree: in
             raise ValueError("Se necesitan más puntos que el grado del polinomio.")
 
         coeffs = _polynomial_fit(x_norm, y_norm, degree)
-        x_fit = _sample_range(x_values, sample_count=250)
+        x_fit = _sample_range(x_values, sample_count=250, sample_min=0.0, sample_max=8.0)
         x_fit_norm = [_normalize_value(x, x_min, x_span) for x in x_fit]
         y_fit_norm = [_evaluate_polynomial(coeffs, x) for x in x_fit_norm]
         y_fit = [_denormalize_value(y, y_min, y_span) for y in y_fit_norm]
+        x_fit, y_fit = _extend_fit_to_grid_endpoint(x_fit, y_fit)
         y_pred_norm = [_evaluate_polynomial(coeffs, x) for x in x_norm]
         y_pred = [_denormalize_value(y, y_min, y_span) for y in y_pred_norm]
         equation = _format_polynomial(coeffs)
@@ -187,15 +191,36 @@ def _r_squared(y_true: list[float], y_pred: list[float]) -> float:
     return 1.0 - (ss_res / ss_tot)
 
 
-def _sample_range(values: list[float], sample_count: int = 200) -> list[float]:
-    low = min(values)
-    high = max(values)
+def _sample_range(
+    values: list[float],
+    sample_count: int = 200,
+    sample_min: float | None = None,
+    sample_max: float | None = None,
+) -> list[float]:
+    low = min(values) if sample_min is None else sample_min
+    high = max(values) if sample_max is None else sample_max
     if math.isclose(low, high):
         low -= 1.0
         high += 1.0
 
     step = (high - low) / (sample_count - 1)
     return [low + index * step for index in range(sample_count)]
+
+
+def _extend_fit_to_grid_endpoint(
+    x_fit: list[float],
+    y_fit: list[float],
+    endpoint_x: float = 8.0,
+    endpoint_y: float = 8.0,
+) -> tuple[list[float], list[float]]:
+    if not x_fit or not y_fit:
+        return x_fit, y_fit
+    if math.isclose(x_fit[-1], endpoint_x) and math.isclose(y_fit[-1], endpoint_y):
+        return x_fit, y_fit
+
+    extended_x = x_fit[:] + [endpoint_x]
+    extended_y = y_fit[:] + [endpoint_y]
+    return extended_x, extended_y
 
 
 def _normalize_values(values: list[float]) -> tuple[list[float], float, float]:
